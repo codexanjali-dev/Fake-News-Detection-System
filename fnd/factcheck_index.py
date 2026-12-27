@@ -13,6 +13,7 @@ This module has no third-party dependency.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import re
@@ -113,7 +114,7 @@ def build_index(feed, db_path: str | Path) -> int:
     """Replace an index from a parsed feed or iterable and return its row count."""
     target = Path(db_path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(target) as connection:
+    with contextlib.closing(sqlite3.connect(target)) as connection, connection:
         connection.execute("BEGIN")
         connection.execute("DROP TABLE IF EXISTS claim_reviews_fts")
         connection.execute("DROP TABLE IF EXISTS claim_reviews")
@@ -180,7 +181,7 @@ def search(
     if not tokens:
         return []
     try:
-        with sqlite3.connect(path) as connection:
+        with contextlib.closing(sqlite3.connect(path)) as connection, connection:
             connection.row_factory = sqlite3.Row
             try:
                 match = " OR ".join('"' + token.replace('"', "") + '"' for token in tokens)

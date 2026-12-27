@@ -41,8 +41,11 @@ EVIDENCE_STANCES: tuple[str, ...] = (
 _SATIRE_PATTERNS: tuple[tuple[re.Pattern[str], float], ...] = (
     (
         re.compile(
-            r"\b(satire|satirical|parody|spoof|fictional|not real|humou?r|"
-            r"faking news|beaverton|babylon bee|reductress|the onion (?:reports|reported|satire))\b",
+            # A report can discuss satire or debunk a story without being satire itself.
+            r"^\[(?:satire|parody|spoof|humou?r)\]|"
+            r"^(?:satire|parody|spoof|humou?r)(?=:|$)|"
+            r"^this(?: article| story| post| piece)? is (?:satire|satirical|a parody|a spoof)\b|"
+            r"\b(faking news|beaverton|babylon bee|reductress|the onion (?:reports|reported|satire))\b",
             re.IGNORECASE,
         ),
         0.65,
@@ -391,7 +394,7 @@ def _extract_decision(data) -> dict:
 
 def build_provider(settings) -> SystemOneProvider | None:
     name = (settings.decision_provider or "heuristic").lower()
-    if name == "heuristic" or not settings.enable_decision:
+    if settings.offline or name == "heuristic" or not settings.enable_decision:
         return None
     endpoint = settings.decision_endpoint.strip()
     if not endpoint:
@@ -432,7 +435,7 @@ class SystemOneGatekeeper:
         self.provider = provider if provider is not None else build_provider(settings)
         if nli is not None:
             self.nli = nli
-        elif getattr(settings, "enable_nli", False):
+        elif not settings.offline and getattr(settings, "enable_nli", False):
             self.nli = LocalNLI(settings.nli_model)
         else:
             self.nli = None

@@ -784,6 +784,29 @@ def test_needs_escalation_band_and_conflict():
     assert needs_escalation({"label": "Real", "confidence": 50.0}, Settings()) is False
 
 
+def test_offline_keeps_only_local_heuristics(clean_env, capsys):
+    from fnd.detector import Detector
+
+    clean_env.setenv("FND_OFFLINE", "true")
+    settings = Settings(
+        offline=True,
+        enable_agent=True,
+        enable_nli=True,
+        decision_provider="http",
+        decision_endpoint="https://example.invalid/decide",
+    )
+    detector = Detector(settings)
+    assert detector.gatekeeper.provider is None
+    assert detector.gatekeeper.nli is None
+    assert detector.gatekeeper.checkworthy("The population increased by 30%.")[2]
+    assert detector.agent is None
+    assert brain_status(settings)["tools"] == ["evidence_stance", "extract_claim_terms"]
+    clean_env.setattr("fnd.brain.cli.resolve_runtime", lambda *a, **kw: pytest.fail("probe"))
+    assert brain_main(["status"]) == 0
+    assert json.loads(capsys.readouterr().out)["enable_agent"] is False
+    assert brain_main(["chat", "hello"]) == 1
+
+
 def test_brain_status_and_route(clean_env):
     from helpers import FakeModel
 
@@ -825,6 +848,29 @@ def test_cli_test_reports_failure_without_server(clean_env, monkeypatch, capsys)
     assert "FAILED" in capsys.readouterr().err
 
 
+def test_saved_message_search_indexes_existing_and_new_messages(tmp_path, clean_env, monkeypatch, capsys):
+    from fnd.brain.cli import main
+    from fnd.brain.sessions import SessionStore
+
+    db = str(tmp_path / "sessions.sqlite")
+    monkeypatch.setenv("FND_BRAIN_SESSION_DB", db)
+    store = SessionStore(db)
+    store.ensure_session("first")
+    store.save_message("first", "user", "The local index contains published claims.")
+    assert main(["sessions", "--search", "local index"]) == 0
+    assert [row["session_id"] for row in json.loads(capsys.readouterr().out)] == ["first"]
+
+    store.ensure_session("second")
+    store.save_message("second", "assistant", "The local index is available.")
+    assert len(store.search("local index")) == 2
+    assert len(store.search('"local index"')) == 2
+    assert len(store.search("local index", limit=1)) == 1
+    assert store.search("index OR published") == []
+
+    store.delete("first")
+    assert [row["session_id"] for row in store.search("local index")] == ["second"]
+
+
 def test_session_store_roundtrip_extra_fields(tmp_path: Path):
     store = SessionStore(str(tmp_path / "nested" / "sessions.db"))
     store.ensure_session("s1", title="My check")
@@ -832,3 +878,72 @@ def test_session_store_roundtrip_extra_fields(tmp_path: Path):
     messages = store.load("s1")
     assert messages[0]["tool_calls"] == [{"id": "c1"}]
     assert messages[0]["reasoning"] == "why"
+
+
+def test_agent_status_is_offline_when_the_local_server_does_not_answer(clean_env):
+    from helpers import FakeModel
+
+    from fnd.app import create_app
+    from fnd.detector import Detector
+
+    settings = Settings(
+        enable_agent=True,
+        enable_web_check=False,
+        enable_ai_check=False,
+        brain_provider="ollama",
+        brain_base_url="http://127.0.0.1:9/v1",
+    )
+    detector = Detector(settings, transformer=FakeModel())
+    assert detector.engine_status()["agent"] == "offline"
+
+    app = create_app(settings, detector=detector)
+    app.config.update(TESTING=True)
+    body = app.test_client().get("/health").get_json()
+    assert body["engines"]["agent"] == "offline"
+
+
+def test_agent_status_is_ready_when_the_local_server_answers(clean_env):
+    settings = Settings(enable_agent=True, brain_provider="ollama")
+    agent = System2Agent.from_settings(settings)
+    assert agent.status(probe_fn=lambda url: ["qwen3"]) == "ready"
+
+
+def test_agent_status_reuses_a_recent_probe(clean_env):
+    calls = []
+
+    def probe(url):
+        calls.append(url)
+        return []
+
+    times = iter([0.0, 10.0, 40.0])
+    agent = System2Agent.from_settings(Settings(enable_agent=True, brain_provider="ollama"))
+    for _ in range(3):
+        assert agent.status(probe_fn=probe, clock=lambda: next(times)) == "offline"
+    assert len(calls) == 2  # probed at 0 s, reused at 10 s, probed again at 40 s
+
+
+def test_agent_status_for_hosted_providers(clean_env):
+    no_key = System2Agent.from_settings(Settings(enable_agent=True, brain_provider="openai"))
+    assert no_key.status() == "off"
+
+    with_key = System2Agent.from_settings(
+        Settings(enable_agent=True, brain_provider="openai", brain_api_key="sk-test")
+    )
+    assert with_key.status() == "unverified"
+
+    custom = System2Agent.from_settings(
+        Settings(enable_agent=True, brain_base_url="https://llm.example.com/v1")
+    )
+    assert custom.status() == "unverified"
+
+
+def test_agent_status_never_calls_a_hosted_model(clean_env, monkeypatch):
+    def fail(*args, **kwargs):
+        raise AssertionError("status must not make a network call")
+
+    monkeypatch.setattr("requests.get", fail)
+    monkeypatch.setattr("requests.post", fail)
+    agent = System2Agent.from_settings(
+        Settings(enable_agent=True, brain_provider="openai", brain_api_key="sk-test")
+    )
+    assert agent.status() == "unverified"
