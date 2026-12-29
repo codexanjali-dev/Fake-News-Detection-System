@@ -54,10 +54,12 @@ def _load_feed(path: Path) -> Iterator[dict]:
     else:
         with path.open("rb") as handle:
             elements = ijson.items(handle, "dataFeedElement.item")
-            for first in elements:
-                yield first
-                yield from elements
-                return
+            for element in elements:
+                if isinstance(element, list):
+                    yield from element
+                else:
+                    yield element
+            return
 
     with path.open(encoding="utf-8") as handle:
         feed = json.load(handle)
