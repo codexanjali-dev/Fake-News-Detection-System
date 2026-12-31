@@ -59,10 +59,22 @@ def test_classify_media_type_magic_bytes():
     assert media.classify_media_type("", b"fLaC-body") == "audio"
 
 
-def test_classify_media_type_falls_back_to_filename_and_unknown():
+def test_classify_media_type_falls_back_to_filename_and_unknown(monkeypatch):
     assert media.classify_media_type("photo.jpg", b"") == "image"
     assert media.classify_media_type("clip.mov", b"") == "video"
     assert media.classify_media_type("sound.mp3", b"") == "audio"
+    # Host mimetypes tables map some suffixes differently (for example .3gp is
+    # audio/3gpp on some Linux images), so pin the guessed-type branches.
+    guessed = {
+        "icon.ico": "image/vnd.microsoft.icon",
+        "clip.3gp": "video/3gpp",
+        "sound.weba": "audio/webm",
+    }
+    monkeypatch.setattr(
+        media.mimetypes,
+        "guess_type",
+        lambda name: (guessed.get(name), None),
+    )
     assert media.classify_media_type("icon.ico", b"") == "image"
     assert media.classify_media_type("clip.3gp", b"") == "video"
     assert media.classify_media_type("sound.weba", b"") == "audio"
