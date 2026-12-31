@@ -54,8 +54,8 @@ artifacts on one commit and one version:
    ```
 
 2. The **Release** workflow builds the sdist/wheel, generates a CycloneDX SBOM, attests build provenance, signs the artifacts with Sigstore keyless signing and creates the GitHub Release with the artifacts, `.sigstore.json` bundles and `sbom.cdx.json` attached. If it was run manually, use the same tag as the version commit.
-3. Publish the PyPI artifacts from the same commit: run the **Publish to PyPI** workflow (`publish-pypi.yml`) with the release tag. Trusted Publishing is configured, so no secret is needed; use the local `twine` fallback only if the workflow is unavailable (see below). The workflow is manual so an unconfigured publisher cannot fail a tag push.
-4. Confirm the GHCR image tag `vX.Y.Z` and `latest` point at the same commit; the Docker publish workflow runs on tag pushes.
+3. After the **Release** workflow succeeds for a `v*` tag, **Publish to PyPI** (`publish-pypi.yml`) runs automatically through `workflow_run`, downloads the exact wheel and sdist attached to that GitHub Release (it does not rebuild them), checks that their version matches the tag and `twine check`, publishes with Trusted Publishing, and verifies that the SHA-256 digests on PyPI match the downloaded release artifacts. To retry or publish an existing GitHub Release manually, run **Actions → Publish to PyPI → Run workflow** with the same `vX.Y.Z` tag. Trusted Publishing is configured, so no secret is needed; use the local `twine` fallback only if the workflow is unavailable (see below).
+4. Confirm the GHCR image tag `vX.Y.Z` and `latest` point at the same commit; the Docker publish workflow runs on tag pushes, checks the tag against `pyproject.toml` before building, and attaches SBOM and provenance attestations.
 5. Verify links:
    - <https://rdxhemadri.github.io/Fake-News-Detection-System/> returns 200;
    - the PyPI project page shows Homepage, Repository, Issues and Changelog links;
@@ -70,18 +70,24 @@ The publisher was configured on PyPI and used to publish `0.3.0` on 2026-12-31.
 The GitHub side is already prepared:
 
 - the `pypi` GitHub Actions environment exists in the repository;
-- `.github/workflows/publish-pypi.yml` runs on `workflow_dispatch`, requests
-  `id-token: write` and `attestations: write`, uses `persist-credentials: false`,
-  checks that the input tag matches `pyproject.toml`, builds the sdist/wheel,
-  checks them with `twine check`, and publishes with
-  `pypa/gh-action-pypi-publish@release/v1` using OIDC. No PyPI token or
-  repository secret is used.
+- `.github/workflows/publish-pypi.yml` runs automatically after a successful
+  **Release** run for a `v*` tag (`workflow_run`), and can also be dispatched
+  manually with a tag. It requests `id-token: write` and `attestations: write`,
+  uses `persist-credentials: false`, checks out the tag and checks it against
+  `pyproject.toml`, downloads the wheel and sdist attached to that GitHub
+  Release instead of rebuilding, verifies their versions, runs `twine check`,
+  publishes with `pypa/gh-action-pypi-publish@release/v1` using OIDC, then
+  compares the PyPI SHA-256 digests with the downloaded release files. No PyPI
+  token or repository secret is used.
 
 The PyPI side has this publisher (`rdxhemadri` / `Fake-News-Detection-System` /
 workflow `publish-pypi.yml` / environment `pypi`). For each future release,
-trigger **Actions → Publish to PyPI → Run workflow** with the new `vX.Y.Z` tag.
-The job must be started from the workflow's default branch; it checks out the
-requested tag itself and rejects a tag that does not match `pyproject.toml`.
+pushing the `vX.Y.Z` tag runs Release and then Publish to PyPI in order. If the
+automatic run is skipped (for example a manual Release dispatch), run **Actions
+→ Publish to PyPI → Run workflow** with the new `vX.Y.Z` tag after the GitHub
+Release has its wheel and sdist. The job must be started from the workflow's
+default branch; it checks out the requested tag itself and rejects a tag that
+does not match `pyproject.toml` or has no GitHub Release artifacts.
 
 If the publisher ever needs to be recreated, only the owner of the PyPI project
 can change it on <https://pypi.org/manage/project/fake-news-detection-system/settings/publishing/>

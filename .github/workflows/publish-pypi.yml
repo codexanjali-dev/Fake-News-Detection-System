@@ -1,10 +1,15 @@
 name: Publish to PyPI
 
 on:
+  # Publish the exact artifacts built, signed and attached by the Release
+  # workflow so PyPI and the GitHub Release stay hash-identical.
+  workflow_run:
+    workflows: ["Release"]
+    types: [completed]
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build and publish, for example v0.3.0"
+        description: "Release tag whose GitHub Release assets to publish, for example v0.3.0"
         required: true
         default: "v0.3.0"
         type: string
@@ -14,7 +19,11 @@ permissions:
 
 jobs:
   publish:
-    name: Build and publish to PyPI
+    name: Publish GitHub Release artifacts to PyPI
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       startsWith(github.event.workflow_run.head_branch, 'v'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -25,9 +34,32 @@ jobs:
       name: pypi
       url: https://pypi.org/project/fake-news-detection-system/
     steps:
+      - name: Resolve release tag
+        id: tag
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          RUN_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            tag="$INPUT_TAG"
+          else
+            tag="$RUN_BRANCH"
+          fi
+          tag="${tag#refs/tags/}"
+          case "$tag" in
+            v*) ;;
+            *) echo "::error::Release tag must start with v (got '$tag')"; exit 1 ;;
+          esac
+          if [ -z "$tag" ] || [ "$tag" = "v" ]; then
+            echo "::error::A release tag is required"; exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Publishing $tag"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ inputs.tag }}
+          ref: refs/tags/${{ steps.tag.outputs.tag }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -37,7 +69,7 @@ jobs:
 
       - name: Verify tag matches package version
         env:
-          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
         run: |
           python - <<'PY'
           import os
@@ -53,13 +85,123 @@ jobs:
           print(f"Publishing {version} from tag {tag}")
           PY
 
-      - name: Build distributions
+      - name: Download the GitHub Release artifacts (no rebuild)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          mkdir -p dist
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern '*.whl' --pattern '*.tar.gz' --dir dist
+          wheels=$(find dist -maxdepth 1 -name '*.whl' | wc -l)
+          sdists=$(find dist -maxdepth 1 -name '*.tar.gz' | wc -l)
+          if [ "$wheels" -ne 1 ] || [ "$sdists" -ne 1 ]; then
+            echo "::error::Expected exactly one wheel and one sdist in release $RELEASE_TAG (got $wheels/$sdists); run the Release workflow first"
+            exit 1
+          fi
+          ls -l dist
+          sha256sum dist/* | tee SHA256SUMS
+          {
+            echo "### Artifact SHA-256 digests"
+            echo '```'
+            cat SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify downloaded wheel and sdist match the tag
+        env:
+          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          python - <<'PY'
+          import os
+          import pathlib
+          import sys
+          import tarfile
+          import zipfile
+
+          tag = os.environ["RELEASE_TAG"].strip()
+          expected = tag.removeprefix("v")
+          dist = pathlib.Path("dist")
+
+          wheel = next(dist.glob("*.whl"))
+          with zipfile.ZipFile(wheel) as archive:
+              metadata_name = next(
+                  name for name in archive.namelist() if name.endswith(".dist-info/METADATA")
+              )
+              metadata = archive.read(metadata_name).decode("utf-8")
+          wheel_version = next(
+              line.split(": ", 1)[1].strip()
+              for line in metadata.splitlines()
+              if line.startswith("Version: ")
+          )
+          if wheel_version != expected:
+              sys.exit(f"Wheel version {wheel_version!r} does not match tag {tag!r}")
+
+          sdist = next(dist.glob("*.tar.gz"))
+          with tarfile.open(sdist) as archive:
+              pkg_info = next(
+                  archive.extractfile(member)
+                  for member in archive.getmembers()
+                  if member.name.endswith("PKG-INFO")
+              )
+              sdist_text = pkg_info.read().decode("utf-8")
+          sdist_version = next(
+              line.split(": ", 1)[1].strip()
+              for line in sdist_text.splitlines()
+              if line.startswith("Version: ")
+          )
+          if sdist_version != expected:
+              sys.exit(f"Sdist version {sdist_version!r} does not match tag {tag!r}")
+          print(f"Downloaded artifacts are version {expected}")
+          PY
+
+      - name: Install hash-pinned release tooling and check submissions
         run: |
           pip install --require-hashes -r requirements-tools.lock
-          python -m build
           twine check dist/*
 
       - name: Publish to PyPI with Trusted Publishing (OIDC)
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
         with:
           packages-dir: dist/
+
+      - name: Verify PyPI digests match the GitHub Release artifacts
+        env:
+          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          python - <<'PY'
+          import hashlib
+          import json
+          import os
+          import pathlib
+          import sys
+          import time
+          import urllib.error
+          import urllib.request
+
+          version = os.environ["RELEASE_TAG"].strip().removeprefix("v")
+          url = f"https://pypi.org/pypi/fake-news-detection-system/{version}/json"
+          payload = None
+          for attempt in range(12):
+              try:
+                  with urllib.request.urlopen(url, timeout=15) as response:
+                      payload = json.load(response)
+                  break
+              except (urllib.error.URLError, TimeoutError):
+                  time.sleep(5)
+          if payload is None:
+              sys.exit(f"Could not read PyPI metadata for {version}")
+
+          uploaded = {
+              item["filename"]: item["digests"]["sha256"]
+              for item in payload.get("urls", [])
+          }
+          for path in sorted(pathlib.Path("dist").iterdir()):
+              digest = hashlib.sha256(path.read_bytes()).hexdigest()
+              published = uploaded.get(path.name)
+              if published != digest:
+                  sys.exit(
+                      f"Hash mismatch for {path.name}: local {digest}, PyPI {published}"
+                  )
+              print(f"{path.name}: {digest} matches PyPI")
+          PY
