@@ -35,6 +35,16 @@ DEFAULT_FACT_CHECKERS: tuple[str, ...] = (
     "altnews.in",
     "boomlive.in",
     "fullfact.org",
+    "factly.in",
+    "vishvasnews.com",
+    "pib.gov.in",
+    "africacheck.org",
+    "dubawa.org",
+    "chequeado.com",
+    "aosfatos.org",
+    "maldita.es",
+    "newtral.es",
+    "factcheck.afp.com",
 )
 
 DEFAULT_CRED1_URL = (
