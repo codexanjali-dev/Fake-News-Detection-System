@@ -7,7 +7,7 @@ name = "fake-news-detection-system"
 version = "0.3.0"
 description = "Claim-level fake news detector with live fact-checking, RoBERTa, TF-IDF fallback, provenance, media analysis and a separate AI-text check."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "rdxhemadri" }]
@@ -84,3 +84,8 @@ ignore = ["E501", "B008"]
 
 [tool.coverage.run]
 source = ["fnd"]
+
+[tool.coverage.report]
+# Current baseline is ~75% on the core test run. Raise this floor as tests are
+# added to security/decision/provenance modules; never lower it to merge.
+fail_under = 75
