@@ -77,3 +77,19 @@ def test_env_example_documents_all_config_settings():
 
     missing = sorted(config_keys - env_keys)
     assert not missing, f"Missing FND_* settings in .env.example: {missing}"
+
+def test_default_fact_checkers_include_regional_domains() -> None:
+    regional = {
+        "factly.in",
+        "vishvasnews.com",
+        "pib.gov.in",
+        "africacheck.org",
+        "dubawa.org",
+        "chequeado.com",
+        "aosfatos.org",
+        "maldita.es",
+        "newtral.es",
+        "factcheck.afp.com",
+    }
+    assert regional <= set(config.DEFAULT_FACT_CHECKERS)
+    assert len(config.DEFAULT_FACT_CHECKERS) == len(set(config.DEFAULT_FACT_CHECKERS))
