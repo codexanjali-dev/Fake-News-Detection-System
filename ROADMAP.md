@@ -47,6 +47,7 @@ source projects, out-of-the-box steps and contributor growth plan, read
 - [x] CI supply-chain hardening: SHA-pinned actions, hash-locked tool/container installs, read-only default tokens, GHCR SBOM and provenance attestations (#148)
 - [x] Resolved open CodeQL alerts with host-spoof, ReDoS, TLS, temp-path and error-disclosure fixes (#150)
 - [x] docs/RELEASING.md and docs/DEPENDENCY_POLICY.md release and dependency gates
+- [x] Provenance reuses web-stage fact-check evidence, caches standalone lookups, and runs RDAP/WHOIS only with external OSINT and a bounded WHOIS timeout (#30)
 
 ## Next: model quality and training (see `docs/MODELS.md`)
 
